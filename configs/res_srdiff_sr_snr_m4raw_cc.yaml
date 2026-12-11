@@ -1,0 +1,97 @@
+# Run: python -m src.train configs/res_srdiff_sr_snr_m4raw_cc.yaml. Every key is required: the code has no defaults.
+
+experiment:
+  name: res_srdiff_sr_snr_m4raw_cc
+  notes: "Super-resolution Res-SRDiff baseline: bridge_sr_snr_m4raw_cc's data and mask (M4Raw's native 0.94 mm grid, 240 x 218; x0 = the central 150 x 136 k-space block zero-padded), residual-shift diffusion in the missing k-space (src/resshift.py, official main.py defaults: T = 4, kappa 2, power 0.3, min_noise_level 0.2, etas_end 0.99), the official ResShift Swin U-Net at the brain setting (64 channels, Swin in the middle block only; src/nets/baselines/res_srdiff.py), hard DC in every step, the repo loss. SNR normalization (scale snr, divisor 15), T2, no simulated noise."
+  seed: 0  # torch, numpy and python RNGs
+
+data:  # M4Raw, ESC single coil (src/m4raw/coil_combine.py)
+  train: data/multicoil_train_cc
+  val: data/multicoil_val_cc
+  contrasts: [T2]
+  repetitions: [1, 2, 3]  # each its own sample; x0 and x1 from the same repetition
+  kspace_crop: [-1, -1]  # Scan.kspace_crop (resolution), -1 keeps a dim
+  image_crop: [240, 218]  # Scan.image_crop (FOV)
+  pad_to_multiple: 64  # network input zero-padded to a multiple of this and cropped back: 240 x 218 -> 256 x 256, so the middle block is 32 x 32 (Swin window 8; the official input is 384 x 384)
+
+undersampling:  # src/degrade.py masks, src/m4raw/dataset.py
+  dim: null  # 1D masks: H or W (M4Raw phase encode)
+  pattern: center_block  # variable_density (reconstruction) or center_block (super-resolution)
+  density_power: null  # probability ~ (1 - radius)^power
+  accelerations: [2.56]  # R, one drawn per training sample
+  center_fraction: null  # 1D masks: center lines always kept, counted in round(n / R)
+  block: [150, 136]  # center_block: (H, W) of the measured central k-space block
+
+augmentation:  # training only, before the mask
+  flip_h: 0.5  # probability of an up-down flip
+  flip_w: 0.5  # probability of a left-right flip
+
+normalization:  # src/normalization.py
+  scale: snr  # SNR units
+  snr_divisor: 15  # / (sigma / sqrt 2 * snr_divisor)
+
+foreground:  # where the loss and every metric are computed (src/m4raw/dataset.py foreground_mask)
+  threshold: 0.14  # |x1| > threshold * max |x1|, closed, holes filled, largest component
+
+method:  # src/resshift.py (t_sampling resshift); source is flow only
+  source: null  # flow only: zero_filled or noise_in_missing
+  noise_std: null  # flow / diffusion only
+  t_sampling: resshift  # t uniform in {0, ..., T - 1} (official torch.randint(0, steps)), net time the index t
+  data_consistency: hard  # resshift: hard only, x1_hat = x0 + P net, MSE against x1 on the foreground
+  timesteps: 4  # T, official --steps 4 (training and sampling; the paper says 15 for training)
+  kappa: 2.0  # official --kappa, noise scale: x_t = x0 + P((1 - eta) x1 + kappa sqrt(eta) eps)
+  min_noise_level: 0.2  # official --min_noise_level: sqrt(eta_0) = min(0.2 / kappa, 0.2) = 0.1 (the paper says kappa sqrt(eta_1) = 0.04)
+  etas_end: 0.99  # official --etas_end: sqrt(eta_{T-1}) = 0.99 (the paper says eta_T = 0.9999)
+  power: 0.3  # official schedule_kwargs power (exponential schedule)
+
+model:  # src/nets/baselines/res_srdiff.py, the Res-SRDiff U-Net (Safari et al., PMB 2025) = ResShift UNetModelSwin
+  name: res_srdiff  # src/nets/__init__.py MODELS; the other keys are its kwargs
+  image_size: 256  # the padded input size (official --image_size; only sets where Swin layers go)
+  in_channels: 2  # official 1; 2-channel complex here (the first conv takes x_t and the LR condition, 4 channels)
+  model_channels: 64  # official main.py comment: 64 for brain (160 for prostate)
+  out_channels: 2
+  num_res_blocks: [2, 2, 2, 2]
+  attention_resolutions: []  # official (64, 32, 16, 8) on feature sizes counted from image_size; at the brain input 384 (sizes 384, 192, 96, 48) none matches, so Swin only in the middle block. Kept that way here
+  dropout: 0.0
+  channel_mult: [1, 2, 4, 8]  # UNetModelSwin default
+  num_heads: 1  # UNetModelSwin default (num_head_channels -1)
+  swin_depth: 2
+  swin_embed_dim: 96
+  window_size: 8
+  mlp_ratio: 2.0
+
+training:
+  batch_size: 16  # slices
+  iterations: 100000
+  lr: 0.0003  # Adam, float32; constant until decay_start, then cosine to lr_min
+  betas: [0.9, 0.99]
+  weight_decay: 0.0
+  lr_min: 1.0e-05
+  decay_start: 0.5  # fraction of iterations
+  grad_clip: null  # null: no clipping, the norm is only logged
+  ema_decay: 0.999
+  num_workers: 8
+
+sampling:
+  solver: resshift  # euler or heun (flow), ddim (diffusion), resshift (official p_sample loop, src/resshift.py)
+  steps: 4  # resshift: must equal method.timesteps (no respacing)
+  data_consistency: [hard]  # hard: P in every step; none: the raw velocity
+
+evaluation:  # on data.val with the EMA weights (src/train.py evaluate)
+  every: 5000  # iterations
+  select_best: val_dc_snraware/psnr  # kept as checkpoint_best.pt + best.yaml, higher is better
+  snraware:  # metrics after SNRAware on both images (src/snraware.py)
+    size: large
+    scaling: 1.0
+  batch_size: 64
+  repetitions: [1]
+  accelerations: [2.56]  # every val slice is scored at each R; the mask seeded per sample
+  image_slices: [[2022061203_T2, 9], [2022061204_T2, 9], [2022061206_T2, 9], [2022061207_T2, 9], [2022061213_T2, 9], [2022061301_T2, 9]]  # [scan, slice] logged as val_images/
+  error_max: 0.4  # display only: error maps on [0, error_max] of the reference max
+
+logging:
+  wandb_project: flow-recon
+  wandb_mode: online  # online, offline or disabled
+  log_every: 100
+  checkpoint_every: 10000
+  out_dir: outputs  # outputs/<experiment.name>/

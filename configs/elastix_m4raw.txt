@@ -1,0 +1,45 @@
+// Elastix parameters for src/m4raw/register.py: every repetition of an M4Raw scan rigidly registered (3D) to the
+// fixed repetition, on the magnitude image. Spacing comes from the ismrmrd header (0.9375 x 0.9375 x 6 mm).
+// Parameter reference: https://elastix.dev/doxygen/parameter.html
+
+// Images
+(FixedImageDimension 3)
+(MovingImageDimension 3)
+(FixedInternalImagePixelType "float")
+(MovingInternalImagePixelType "float")
+(UseDirectionCosines "true")
+
+// Transform: rigid (3 rotations around the volume center, 3 translations), starts from identity
+(Registration "MultiResolutionRegistration")
+(Transform "EulerTransform")
+(AutomaticTransformInitialization "false")
+(AutomaticScalesEstimation "true")
+(HowToCombineTransforms "Compose")
+
+// Similarity: same scanner and contrast, so normalized correlation
+(Metric "AdvancedNormalizedCorrelation")
+
+// Pyramid: 3 levels, in-plane only (x y z per level), the 18 slices are never downsampled
+(NumberOfResolutions 3)
+(FixedImagePyramid "FixedRecursiveImagePyramid")
+(MovingImagePyramid "MovingRecursiveImagePyramid")
+(FixedImagePyramidSchedule 4 4 1 2 2 1 1 1 1)
+(MovingImagePyramidSchedule 4 4 1 2 2 1 1 1 1)
+
+// Optimizer
+(Optimizer "AdaptiveStochasticGradientDescent")
+(MaximumNumberOfIterations 500)
+
+// Sampling: every voxel, deterministic (no random sampler)
+(ImageSampler "Full")
+(NewSamplesEveryIteration "false")
+
+// Interpolation: linear while optimizing, cubic B-spline for the final resampling (also used by transformix for
+// the real and imaginary parts), 0 outside the moved volume
+(Interpolator "LinearInterpolator")
+(Resampler "DefaultResampler")
+(ResampleInterpolator "FinalBSplineInterpolator")
+(FinalBSplineInterpolationOrder 3)
+(DefaultPixelValue 0)
+(WriteResultImage "true")
+(ResultImagePixelType "float")

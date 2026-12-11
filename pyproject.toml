@@ -1,0 +1,37 @@
+[project]
+name = "flow-recon"
+version = "0.1.0"
+description = "Flow matching super-resolution under hard data consistency for low-field MRI"
+requires-python = "==3.12.*"
+dependencies = [
+    # CUDA 13.0 builds, see [tool.uv.sources]. torchvision must match torch (0.28.x <-> 2.13.x); lpips needs it.
+    "torch==2.13.0",
+    "torchvision==0.28.0",
+    "torchmetrics==1.9.0",  # SSIM
+    "lpips==0.1.4",
+    "piq==0.8.0",  # HaarPSI
+    "wandb==0.30.0",
+    "pyyaml==6.0.3",
+    "tqdm==4.70.1",
+    "numpy==2.5.3",
+    "scipy==1.18.1",
+    "h5py==3.16.0",
+    "scikit-image==0.26.0",
+    "matplotlib==3.11.2",
+    "itk-elastix==0.25.4",  # registration of the M4Raw test repetitions (src/m4raw/register.py)
+]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'linux'"]
+
+# torch / torchvision from the PyTorch CUDA 13.0 index, everything else from PyPI. For another CUDA version change
+# the URL (e.g. .../whl/cu128) and re-run `uv lock`.
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu130" }
+torchvision = { index = "pytorch-cu130" }

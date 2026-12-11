@@ -1,0 +1,94 @@
+# Run: python -m src.train configs/regression_sr_snr_m4raw_cc.yaml. Every key is required: the code has no defaults.
+
+experiment:
+  name: regression_sr_snr_m4raw_cc
+  notes: "Super-resolution regression baseline: bridge_sr_snr_m4raw_cc with only the method and sampling changed to the regression setup (zero_filled, t = 0, 1 step, x1_hat = x0 + P net(x0)); same data, grid, center-block mask, U-Net, hard DC and SNR normalization (divisor 15). T2, no simulated noise."
+  seed: 0  # torch, numpy and python RNGs
+
+data:  # M4Raw, ESC single coil (src/m4raw/coil_combine.py)
+  train: data/multicoil_train_cc
+  val: data/multicoil_val_cc
+  contrasts: [T2]
+  repetitions: [1, 2, 3]  # each its own sample; x0 and x1 from the same repetition
+  kspace_crop: [-1, -1]  # Scan.kspace_crop (resolution), -1 keeps a dim
+  image_crop: [240, 218]  # Scan.image_crop (FOV)
+  pad_to_multiple: 8  # network input zero-padded to a multiple of this and cropped back
+
+undersampling:  # src/degrade.py masks, src/m4raw/dataset.py
+  dim: null  # 1D masks: H or W (M4Raw phase encode)
+  pattern: center_block  # variable_density (reconstruction) or center_block (super-resolution)
+  density_power: null  # probability ~ (1 - radius)^power
+  accelerations: [2.56]  # R, one drawn per training sample
+  center_fraction: null  # 1D masks: center lines always kept, counted in round(n / R)
+  block: [150, 136]  # center_block: (H, W) of the measured central k-space block
+
+augmentation:  # training only, before the mask
+  flip_h: 0.5  # probability of an up-down flip
+  flip_w: 0.5  # probability of a left-right flip
+
+normalization:  # src/normalization.py
+  scale: snr  # SNR units
+  snr_divisor: 15  # / (sigma / sqrt 2 * snr_divisor)
+
+foreground:  # where the loss and every metric are computed (src/m4raw/dataset.py foreground_mask)
+  threshold: 0.14  # |x1| > threshold * max |x1|, closed, holes filled, largest component
+
+method:  # src/flow.py
+  source: zero_filled  # zero_filled: x_src = x0; noise_in_missing: x_src = x0 + P z
+  noise_std: null  # noise_in_missing: std of z per real / imag pixel, normalized units
+  t_sampling: zero  # uniform (flow) or zero (regression); path x_t = t x1 + (1 - t) x_src
+  data_consistency: hard  # loss on P v (hard) or the raw v (none); velocity MSE on the foreground
+
+model:  # src/nets/unet.py UNet with the block choices as keys (header there): 15.97 M parameters. Pixel space (no VAE)
+  name: unet_flex  # src/nets/__init__.py MODELS; the other keys are its kwargs
+  in_channels: 2
+  out_channels: 2
+  channels: 96
+  channel_mults: [1, 2, 2, 2]  # H and W must be divisible by 2^3, see data.pad_to_multiple; levels 240 x 224, 120 x 112, 60 x 56, 30 x 28
+  blocks_per_level: 2
+  attention_levels: [3]  # self-attention after every block at 30 x 28, and in the middle
+  n_cond: 1
+  emb_dim: 256
+  time_scale: 1000  # t multiplied by this before the sinusoidal embedding (frequencies 1 to 1e-4)
+  dropout: 0.0  # between the two convs of every ResBlock
+  conditioning: add  # add, scale_shift (ADM) or adaln_zero (DiT)
+  block_norm: group  # group (GroupNorm 32) or none, in the ResBlocks
+  out_norm: group  # group or none, before the output conv
+  activation: silu  # silu or leaky_relu (0.2), in the ResBlocks and before the output conv
+  zero_init_branch: false  # second conv of every ResBlock zero-initialized
+
+training:
+  batch_size: 16  # slices
+  iterations: 200000  # as the paper's checkpoint was trained
+  lr: 0.0003  # Adam, float32; constant until decay_start, then cosine to lr_min
+  betas: [0.9, 0.99]
+  weight_decay: 0.0
+  lr_min: 1.0e-05
+  decay_start: 0.5  # fraction of iterations
+  grad_clip: null  # null: no clipping, the norm is only logged
+  ema_decay: 0.999
+  num_workers: 8
+
+sampling:
+  solver: euler  # euler or heun
+  steps: 1  # uniform t grid from 0 to 1
+  data_consistency: [hard]  # hard: P in every step; none: the raw velocity
+
+evaluation:  # on data.val with the EMA weights (src/train.py evaluate)
+  every: 5000  # iterations
+  select_best: val_dc_snraware/psnr  # kept as checkpoint_best.pt + best.yaml, higher is better
+  snraware:  # metrics after SNRAware on both images (src/snraware.py)
+    size: large
+    scaling: 1.0
+  batch_size: 64
+  repetitions: [1]
+  accelerations: [2.56]  # every val slice is scored at each R; the mask seeded per sample
+  image_slices: [[2022061203_T2, 9], [2022061204_T2, 9], [2022061206_T2, 9], [2022061207_T2, 9], [2022061213_T2, 9], [2022061301_T2, 9]]  # [scan, slice] logged as val_images/
+  error_max: 0.4  # display only: error maps on [0, error_max] of the reference max
+
+logging:
+  wandb_project: flow-recon
+  wandb_mode: online  # online, offline or disabled
+  log_every: 100
+  checkpoint_every: 10000
+  out_dir: outputs  # outputs/<experiment.name>/
